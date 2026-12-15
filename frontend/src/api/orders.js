@@ -36,8 +36,18 @@ export const adminApproveOrder = (id, action, note) =>
 // PUT /api/orders/:id/tracking { status, location, note, courier, estimatedDelivery }
 export const updateTracking = (id, payload) => api.put(`/orders/${id}/tracking`, payload);
 
+// POST /api/orders/:id/delivery-otp — (re)send the delivery OTP to the buyer
+export const sendDeliveryOtp = (id) => api.post(`/orders/${id}/delivery-otp`, {});
+
+// POST /api/orders/:id/verify-delivery { otp, location } — completes the delivery
+export const verifyDeliveryOtp = (id, otp, location) =>
+  api.post(`/orders/${id}/verify-delivery`, { otp, location });
+
+// PUT /api/orders/:id/confirm-receipt { note } — buyer confirms the order was received
+export const confirmReceipt = (id, note) => api.put(`/orders/${id}/confirm-receipt`, { note });
+
 // PUT /api/orders/:id/cancel { reason }
 export const cancelOrder = (id, reason) => api.put(`/orders/${id}/cancel`, { reason });
 
 // Delivery lifecycle after admin approval, in order.
-export const DELIVERY_STAGES = ["Processing", "Shipped", "Out for Delivery", "Delivered"];
+export const DELIVERY_STAGES = ["Processing", "Shipped", "Out for Delivery"];

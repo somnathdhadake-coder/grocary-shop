@@ -1,10 +1,17 @@
 import { Fragment, useEffect, useState } from "react";
-import { getSellerOrders, sellerActionOnItem, updateTracking } from "../../api/orders";
+import {
+  getSellerOrders,
+  sellerActionOnItem,
+  updateTracking,
+  sendDeliveryOtp,
+  verifyDeliveryOtp,
+} from "../../api/orders";
 import { statusSlug } from "../../utils/orderStatus";
 import { useToast } from "../../context/ToastContext";
 import Loader, { EmptyState } from "../../components/Loader";
 
-const DELIVERY_STAGES = ["Processing", "Shipped", "Out for Delivery", "Delivered"];
+// "Delivered" is not selectable: delivery is completed by verifying the buyer's OTP.
+const DELIVERY_STAGES = ["Processing", "Shipped", "Out for Delivery"];
 
 export default function SellerOrders() {
   const [orders, setOrders] = useState([]);
@@ -13,6 +20,7 @@ export default function SellerOrders() {
   const [expanded, setExpanded] = useState(null);
   const [busy, setBusy] = useState(null);
   const [trackingForm, setTrackingForm] = useState({ status: "", location: "", note: "", courier: "" });
+  const [otpInput, setOtpInput] = useState({});
   const toast = useToast();
 
   const load = async ({ silent = false } = {}) => {
@@ -67,10 +75,43 @@ export default function SellerOrders() {
       if (!payload.status) delete payload.status;
       const res = await updateTracking(orderId, payload);
       setOrders((os) => os.map((o) => (o._id === orderId ? { ...o, ...res.data, items: o.items } : o)));
-      toast.success("Tracking updated");
+      toast.success(
+        res.otpSent
+          ? res.devOtp
+            ? `Tracking updated. Delivery OTP sent to buyer (test OTP: ${res.devOtp})`
+            : "Tracking updated. Delivery OTP sent to the buyer"
+          : "Tracking updated"
+      );
       setTrackingForm({ status: "", location: "", note: "", courier: "" });
     } catch (err) {
       toast.error(err.message || "Could not update tracking");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSendOtp = async (orderId) => {
+    setBusy(`otp-${orderId}`);
+    try {
+      const res = await sendDeliveryOtp(orderId);
+      toast.success(res.devOtp ? `OTP sent (test OTP: ${res.devOtp})` : res.message || "OTP sent to the buyer");
+    } catch (err) {
+      toast.error(err.message || "Could not send OTP");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleVerifyOtp = async (orderId, e) => {
+    e.preventDefault();
+    setBusy(`verify-${orderId}`);
+    try {
+      const res = await verifyDeliveryOtp(orderId, (otpInput[orderId] || "").trim());
+      setOrders((os) => os.map((o) => (o._id === orderId ? { ...o, ...res.data, items: o.items } : o)));
+      setOtpInput((m) => ({ ...m, [orderId]: "" }));
+      toast.success(res.message || "Congratulations! Order delivered successfully.");
+    } catch (err) {
+      toast.error(err.message || "OTP verification failed");
     } finally {
       setBusy(null);
     }
@@ -207,6 +248,59 @@ export default function SellerOrders() {
                               </button>
                             </form>
                           </>
+                        )}
+
+                        {o.orderStatus === "Out for Delivery" && (
+                          <>
+                            <strong style={{ display: "block", marginTop: 12 }}>Complete Delivery with OTP</strong>
+                            <p className="muted">
+                              Ask the buyer for the 6-digit OTP (sent to their notifications and e-mail) and enter it below.
+                            </p>
+                            <form
+                              onSubmit={(e) => handleVerifyOtp(o._id, e)}
+                              style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}
+                            >
+                              <input
+                                inputMode="numeric"
+                                maxLength={6}
+                                placeholder="6-digit OTP"
+                                value={otpInput[o._id] || ""}
+                                onChange={(e) =>
+                                  setOtpInput((m) => ({ ...m, [o._id]: e.target.value.replace(/\D/g, "") }))
+                                }
+                                required
+                              />
+                              <button
+                                className="btn btn-small btn-primary"
+                                type="submit"
+                                disabled={busy === `verify-${o._id}` || (otpInput[o._id] || "").length !== 6}
+                              >
+                                {busy === `verify-${o._id}` ? "Verifying..." : "Verify & Mark Delivered"}
+                              </button>
+                              <button
+                                className="btn btn-small"
+                                type="button"
+                                onClick={() => handleSendOtp(o._id)}
+                                disabled={busy === `otp-${o._id}`}
+                              >
+                                {busy === `otp-${o._id}` ? "Sending..." : "Resend OTP"}
+                              </button>
+                            </form>
+                          </>
+                        )}
+
+                        {o.orderStatus === "Delivered" && (
+                          <p style={{ marginTop: 12, color: "#16a34a", fontWeight: 600 }}>
+                            <i className="fas fa-circle-check" /> Delivered successfully (OTP verified)
+                          </p>
+                        )}
+                        {o.orderStatus === "Delivered" && (
+                          <p className="muted">
+                            Buyer confirmation:{" "}
+                            {o.buyerConfirmation?.confirmed
+                              ? `Confirmed on ${new Date(o.buyerConfirmation.at).toLocaleString()}`
+                              : "Waiting for buyer"}
+                          </p>
                         )}
 
                         {o.statusHistory?.length > 0 && (

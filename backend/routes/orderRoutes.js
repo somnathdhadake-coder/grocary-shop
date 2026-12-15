@@ -9,6 +9,9 @@ const {
   sellerActionOnItem,
   adminApproveOrder,
   updateTracking,
+  sendDeliveryOtp,
+  verifyDeliveryOtp,
+  confirmReceipt,
   cancelOrder,
   getAllOrders,
 } = require('../controllers/orderController');
@@ -29,8 +32,11 @@ router.get('/', authorize('admin'), getAllOrders);
 router.get('/:id', getOrderById);
 router.get('/:id/track', trackOrder);
 router.put('/:id/cancel', cancelOrder);
+router.put('/:id/confirm-receipt', authorize('buyer', 'admin'), confirmReceipt);
 router.put('/:id/seller-action', authorize('seller', 'admin'), sellerActionOnItem);
 router.put('/:id/admin-approve', authorize('admin'), adminApproveOrder);
 router.put('/:id/tracking', authorize('seller', 'admin'), updateTracking);
+router.post('/:id/delivery-otp', authorize('seller', 'admin'), sendDeliveryOtp);
+router.post('/:id/verify-delivery', authorize('seller', 'admin'), verifyDeliveryOtp);
 
 module.exports = router;

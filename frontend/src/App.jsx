@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router-dom";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import ChatBot from "./components/ChatBot";
+import AdminFloatingBack from "./components/AdminFloatingBack";
 import { useToast } from "./context/ToastContext";
 import { ProtectedRoute, BuyerRoute, SellerRoute, AdminRoute, GuestRoute, AdminGuestRoute } from "./components/RouteGuards";
 
@@ -127,6 +128,7 @@ export default function App() {
         </Routes>
       </main>
       <Footer />
+      <AdminFloatingBack />
       <ChatBot />
     </>
   );

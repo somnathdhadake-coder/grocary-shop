@@ -125,6 +125,13 @@ const orderSchema = new mongoose.Schema(
       purchaseIssuedAt: Date,
     },
 
+    // Buyer's own confirmation that the goods were received.
+    buyerConfirmation: {
+      confirmed: { type: Boolean, default: false },
+      at: Date,
+      note: String,
+    },
+
     cancelReason: String,
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },

@@ -6,6 +6,16 @@ const Product = require('../models/Product');
 const Cart = require('../models/Cart');
 const Notification = require('../models/Notification');
 const Payment = require('../models/Payment');
+const DeliveryOtp = require('../models/DeliveryOtp');
+const {
+  OTP_TTL_MS,
+  MAX_ATTEMPTS,
+  RESEND_COOLDOWN_MS,
+  generateOtp,
+  hashOtp,
+  safeEqual,
+  sendOtpEmail,
+} = require('../utils/otpService');
 const {
   issuePaymentAcknowledgement,
   issueDeliveryAcknowledgements,
@@ -423,6 +433,90 @@ const adminApproveOrder = asyncHandler(async (req, res) => {
   res.json({ success: true, data: order });
 });
 
+// Marks money/goods as settled once delivery has been confirmed with the OTP.
+const completeDelivery = async (order) => {
+  // Cash on Delivery: the money changes hands at the doorstep, so this is
+  // the moment the payment record and its receipt are created.
+  if (order.paymentMethod === 'COD' && order.paymentStatus !== 'Paid') {
+    const codPayment = new Payment({
+      order: order._id,
+      buyer: order.buyer,
+      method: 'COD',
+      amount: order.totalAmount,
+      gateway: 'Cash',
+      status: 'Paid',
+      paidAt: new Date(),
+    });
+    codPayment.generateReceiptNumber();
+    await codPayment.save();
+
+    order.payment = codPayment._id;
+    order.paymentStatus = 'Paid';
+    order.paymentResult = {
+      id: codPayment._id.toString(),
+      status: 'Paid',
+      method: 'COD',
+      receiptNumber: codPayment.receiptNumber,
+      updateTime: codPayment.paidAt.toISOString(),
+    };
+    await issuePaymentAcknowledgement(order, codPayment);
+  }
+
+  order.isPaid = true;
+  order.paidAt = order.paidAt || new Date();
+
+  // Goods have changed hands: issue the sale acknowledgement(s) to the
+  // seller(s) and the purchase acknowledgement to the buyer.
+  await issueDeliveryAcknowledgements(order);
+};
+
+// Creates a fresh OTP for the order, stores its hash, and tells the buyer
+// (in-app notification + e-mail). Returns { otp, emailSent }.
+const issueDeliveryOtp = async (order) => {
+  const otp = generateOtp();
+  await DeliveryOtp.findOneAndUpdate(
+    { order: order._id },
+    {
+      order: order._id,
+      hash: hashOtp(order._id, otp),
+      expiresAt: new Date(Date.now() + OTP_TTL_MS),
+      attempts: 0,
+      sentAt: new Date(),
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+
+  const ref = String(order._id).slice(-6).toUpperCase();
+  await notify(
+    order.buyer,
+    'order',
+    `Your order #${ref} is out for delivery. Delivery OTP: ${otp}. Share it with the delivery person only when you receive your order.`,
+    '/dashboard/orders'
+  );
+
+  let emailSent = false;
+  try {
+    const User = require('../models/User');
+    const buyer = await User.findById(order.buyer);
+    emailSent = await sendOtpEmail(buyer && buyer.email, otp, ref);
+  } catch (err) {
+    console.error('OTP email lookup error:', err.message);
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    console.log(`[DELIVERY OTP] order #${ref}: ${otp}`);
+  }
+  return { otp, emailSent };
+};
+
+const assertCanHandleDelivery = (order, user, res) => {
+  const involved = order.items.some((i) => i.seller.toString() === user._id.toString());
+  if (user.role !== 'admin' && !involved) {
+    res.status(403);
+    throw new Error('Not authorized for this order');
+  }
+};
+
 const SHIPPING_STAGE_ORDER = ['Processing', 'Shipped', 'Out for Delivery', 'Delivered'];
 
 // @desc  Update shipment tracking (courier, location, stage)
@@ -431,6 +525,7 @@ const SHIPPING_STAGE_ORDER = ['Processing', 'Shipped', 'Out for Delivery', 'Deli
 // @access Private (seller of an item in the order, or admin)
 const updateTracking = asyncHandler(async (req, res) => {
   const { status, location, note, courier, estimatedDelivery } = req.body;
+  let sendOtpAfterSave = false;
 
   const order = await Order.findById(req.params.id);
   if (!order) {
@@ -457,6 +552,12 @@ const updateTracking = asyncHandler(async (req, res) => {
     throw new Error(`Status must be one of: ${SHIPPING_STAGE_ORDER.join(', ')}`);
   }
 
+  // Delivery can only be completed by verifying the buyer's OTP.
+  if (status === 'Delivered' && order.orderStatus !== 'Delivered') {
+    res.status(400);
+    throw new Error('Delivery must be completed by verifying the delivery OTP sent to the buyer');
+  }
+
   // Don't allow the shipment stage to go backwards by mistake.
   if (status) {
     const currentIdx = SHIPPING_STAGE_ORDER.indexOf(order.orderStatus);
@@ -465,6 +566,7 @@ const updateTracking = asyncHandler(async (req, res) => {
       res.status(400);
       throw new Error(`Cannot move order backwards from "${order.orderStatus}" to "${status}"`);
     }
+    if (status === 'Out for Delivery' && order.orderStatus !== 'Out for Delivery') sendOtpAfterSave = true;
     order.orderStatus = status;
   }
 
@@ -474,49 +576,150 @@ const updateTracking = asyncHandler(async (req, res) => {
 
   order.pushHistory(status || order.orderStatus, note, location);
 
-  if (order.orderStatus === 'Delivered') {
-    // Cash on Delivery: the money changes hands at the doorstep, so this is
-    // the moment the payment record and its receipt are created.
-    if (order.paymentMethod === 'COD' && order.paymentStatus !== 'Paid') {
-      const codPayment = new Payment({
-        order: order._id,
-        buyer: order.buyer,
-        method: 'COD',
-        amount: order.totalAmount,
-        gateway: 'Cash',
-        status: 'Paid',
-        paidAt: new Date(),
-      });
-      codPayment.generateReceiptNumber();
-      await codPayment.save();
-
-      order.payment = codPayment._id;
-      order.paymentStatus = 'Paid';
-      order.paymentResult = {
-        id: codPayment._id.toString(),
-        status: 'Paid',
-        method: 'COD',
-        receiptNumber: codPayment.receiptNumber,
-        updateTime: codPayment.paidAt.toISOString(),
-      };
-      await issuePaymentAcknowledgement(order, codPayment);
-    }
-
-    order.isPaid = true;
-    order.paidAt = order.paidAt || new Date();
-
-    // Goods have changed hands: issue the sale acknowledgement(s) to the
-    // seller(s) and the purchase acknowledgement to the buyer.
-    await issueDeliveryAcknowledgements(order);
-  }
-
   await order.save();
 
-  if (status) {
+  let otpInfo = {};
+  if (status && status !== 'Out for Delivery') {
     await notify(order.buyer, 'order', `Your order is now "${status}".`, `/dashboard/orders`);
   }
+  if (sendOtpAfterSave) {
+    const { otp, emailSent } = await issueDeliveryOtp(order);
+    otpInfo = { otpSent: true, emailSent };
+    if (process.env.DELIVERY_OTP_DEBUG === 'true') otpInfo.devOtp = otp;
+  }
 
-  res.json({ success: true, data: order });
+  res.json({ success: true, data: order, ...otpInfo });
+});
+
+// @desc  (Re)send the delivery OTP to the buyer
+// @route POST /api/orders/:id/delivery-otp
+// @access Private (seller of an item in the order, or admin)
+const sendDeliveryOtp = asyncHandler(async (req, res) => {
+  const order = await Order.findById(req.params.id);
+  if (!order) {
+    res.status(404);
+    throw new Error('Order not found');
+  }
+  assertCanHandleDelivery(order, req.user, res);
+  if (order.orderStatus !== 'Out for Delivery') {
+    res.status(400);
+    throw new Error('The delivery OTP can only be sent while the order is "Out for Delivery"');
+  }
+
+  const existing = await DeliveryOtp.findOne({ order: order._id });
+  if (existing && Date.now() - existing.sentAt.getTime() < RESEND_COOLDOWN_MS) {
+    res.status(429);
+    throw new Error('Please wait 30 seconds before requesting another OTP');
+  }
+
+  const { otp, emailSent } = await issueDeliveryOtp(order);
+  const body = {
+    success: true,
+    message: 'Delivery OTP sent to the buyer',
+    emailSent,
+  };
+  if (process.env.DELIVERY_OTP_DEBUG === 'true') body.devOtp = otp;
+  res.json(body);
+});
+
+// @desc  Verify the OTP and mark the order as delivered
+// @route POST /api/orders/:id/verify-delivery
+// @body  { otp, location }
+// @access Private (seller of an item in the order, or admin)
+const verifyDeliveryOtp = asyncHandler(async (req, res) => {
+  const { otp, location } = req.body;
+  const order = await Order.findById(req.params.id);
+  if (!order) {
+    res.status(404);
+    throw new Error('Order not found');
+  }
+  assertCanHandleDelivery(order, req.user, res);
+
+  if (order.orderStatus === 'Delivered') {
+    res.status(400);
+    throw new Error('This order is already delivered');
+  }
+  if (order.orderStatus !== 'Out for Delivery') {
+    res.status(400);
+    throw new Error('Order must be "Out for Delivery" before the OTP can be verified');
+  }
+  if (!otp || !/^\d{6}$/.test(String(otp).trim())) {
+    res.status(400);
+    throw new Error('Enter the 6-digit OTP');
+  }
+
+  const record = await DeliveryOtp.findOne({ order: order._id });
+  if (!record || record.expiresAt.getTime() < Date.now()) {
+    res.status(400);
+    throw new Error('OTP expired or not sent. Please resend the OTP.');
+  }
+  if (record.attempts >= MAX_ATTEMPTS) {
+    res.status(429);
+    throw new Error('Too many wrong attempts. Please resend a new OTP.');
+  }
+
+  if (!safeEqual(record.hash, hashOtp(order._id, String(otp).trim()))) {
+    record.attempts += 1;
+    await record.save();
+    res.status(400);
+    throw new Error(`Incorrect OTP. ${Math.max(MAX_ATTEMPTS - record.attempts, 0)} attempts left.`);
+  }
+
+  order.orderStatus = 'Delivered';
+  order.pushHistory('Delivered', 'Delivery confirmed with buyer OTP', location);
+  await completeDelivery(order);
+  await order.save();
+  await DeliveryOtp.deleteOne({ _id: record._id });
+
+  await notify(
+    order.buyer,
+    'order',
+    'Congratulations! Your order has been delivered successfully.',
+    '/dashboard/orders'
+  );
+
+  res.json({
+    success: true,
+    message: 'Congratulations! Order delivered successfully.',
+    data: order,
+  });
+});
+
+// @desc  Buyer confirms they received the order (after it is Delivered)
+// @route PUT /api/orders/:id/confirm-receipt
+// @body  { note }
+// @access Private (the buyer who placed the order)
+const confirmReceipt = asyncHandler(async (req, res) => {
+  const order = await Order.findById(req.params.id);
+  if (!order) {
+    res.status(404);
+    throw new Error('Order not found');
+  }
+  if (order.buyer.toString() !== req.user._id.toString()) {
+    res.status(403);
+    throw new Error('Only the buyer can confirm receipt of this order');
+  }
+  if (order.orderStatus !== 'Delivered') {
+    res.status(400);
+    throw new Error('You can confirm receipt only after the order is delivered');
+  }
+  if (order.buyerConfirmation && order.buyerConfirmation.confirmed) {
+    res.status(400);
+    throw new Error('You have already confirmed receipt of this order');
+  }
+
+  const note = req.body.note ? String(req.body.note).slice(0, 300) : undefined;
+  order.buyerConfirmation = { confirmed: true, at: new Date(), note };
+  order.pushHistory('Buyer Confirmed', note || 'Buyer confirmed the order was received');
+  await order.save();
+
+  const ref = String(order._id).slice(-6).toUpperCase();
+  const sellerIds = [...new Set(order.items.map((i) => i.seller.toString()))];
+  for (const sellerId of sellerIds) {
+    await notify(sellerId, 'order', `The buyer confirmed receipt of order #${ref}.`, '/seller/orders');
+  }
+
+  res.json({ success: true, message: 'Thank you! Receipt confirmed.', data: order });
 });
 
 // @desc  Buyer cancels their own order (only while it hasn't shipped yet)
@@ -580,6 +783,9 @@ module.exports = {
   sellerActionOnItem,
   adminApproveOrder,
   updateTracking,
+  sendDeliveryOtp,
+  verifyDeliveryOtp,
+  confirmReceipt,
   cancelOrder,
   getAllOrders,
 };

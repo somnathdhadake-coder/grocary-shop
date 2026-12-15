@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { getMyOrders, cancelOrder } from "../../api/orders";
+import { getMyOrders, cancelOrder, confirmReceipt } from "../../api/orders";
 import { statusSlug, CANCELLABLE_STATUSES } from "../../utils/orderStatus";
 import { useToast } from "../../context/ToastContext";
 import Loader, { EmptyState } from "../../components/Loader";
@@ -10,6 +10,7 @@ export default function BuyerOrders() {
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
+  const [confirmingId, setConfirmingId] = useState(null);
   const toast = useToast();
   const navigate = useNavigate();
 
@@ -39,6 +40,21 @@ export default function BuyerOrders() {
       toast.error(err.message || "Could not cancel order");
     } finally {
       setCancellingId(null);
+    }
+  };
+
+  const handleConfirmReceipt = async (id) => {
+    if (!window.confirm("Confirm that you received this order in good condition?")) return;
+    const note = window.prompt("Add a note (optional):") || undefined;
+    setConfirmingId(id);
+    try {
+      const res = await confirmReceipt(id, note);
+      setOrders((os) => os.map((o) => (o._id === id ? res.data : o)));
+      toast.success(res.message || "Receipt confirmed");
+    } catch (err) {
+      toast.error(err.message || "Could not confirm receipt");
+    } finally {
+      setConfirmingId(null);
     }
   };
 
@@ -138,6 +154,34 @@ export default function BuyerOrders() {
                           <p className="muted">
                             <Link to="/dashboard/acknowledgements">View acknowledgements for this order →</Link>
                           </p>
+
+                          {o.orderStatus === "Out for Delivery" && (
+                            <p style={{ color: "#b45309", fontWeight: 600 }}>
+                              <i className="fas fa-key" /> Your delivery OTP was sent to your notifications and e-mail.
+                              Give it to the delivery person only when you receive your order.
+                            </p>
+                          )}
+                          {o.orderStatus === "Delivered" && (
+                            <p style={{ color: "#16a34a", fontWeight: 600 }}>
+                              <i className="fas fa-circle-check" /> Congratulations! Your order has been delivered
+                              successfully.
+                            </p>
+                          )}
+                          {o.orderStatus === "Delivered" &&
+                            (o.buyerConfirmation?.confirmed ? (
+                              <p className="muted">
+                                <i className="fas fa-circle-check" /> You confirmed receipt on{" "}
+                                {new Date(o.buyerConfirmation.at).toLocaleString()}
+                              </p>
+                            ) : (
+                              <button
+                                className="btn btn-small btn-primary"
+                                onClick={() => handleConfirmReceipt(o._id)}
+                                disabled={confirmingId === o._id}
+                              >
+                                {confirmingId === o._id ? "Confirming..." : "Confirm I received my order"}
+                              </button>
+                            ))}
 
                           {o.trackingNumber && (
                             <p className="muted">

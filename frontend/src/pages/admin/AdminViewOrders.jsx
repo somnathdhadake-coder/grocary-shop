@@ -111,6 +111,11 @@ export default function AdminViewOrders() {
                   </td>
                   <td>
                     <span className={`status status-${statusSlug(o.orderStatus)}`}>{o.orderStatus}</span>
+                    {o.orderStatus === "Delivered" && (
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {o.buyerConfirmation?.confirmed ? "Buyer confirmed ✔" : "Buyer not confirmed yet"}
+                      </div>
+                    )}
                   </td>
                   <td className="inline-actions">
                     <button className="btn btn-small" onClick={() => setExpanded(expanded === o._id ? null : o._id)}>

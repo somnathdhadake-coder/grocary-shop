@@ -1,8 +1,9 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import AdminBackBar from "../../components/AdminBackBar";
 
 export default function BuyerLayout() {
-  const { user, logout } = useAuth();
+  const { user, logout, isAdmin } = useAuth();
 
   return (
     <section className="dashboard-section">
@@ -14,6 +15,11 @@ export default function BuyerLayout() {
           <span className="role-badge">{user?.role}</span>
         </div>
         <nav className="dashboard-nav">
+          {isAdmin && (
+            <NavLink to="/admin" end>
+              <i className="fas fa-arrow-left" /> Back to Admin
+            </NavLink>
+          )}
           <NavLink to="/dashboard" end>
             <i className="fas fa-gauge" /> Overview
           </NavLink>
@@ -35,6 +41,7 @@ export default function BuyerLayout() {
         </nav>
       </aside>
       <div className="dashboard-content">
+        <AdminBackBar label="buyer view" />
         <Outlet />
       </div>
     </section>
