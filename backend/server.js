@@ -1,6 +1,8 @@
  
 require('dotenv').config();
 
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -22,20 +24,26 @@ const acknowledgementRoutes = require('./routes/acknowledgementRoutes');
 
 const app = express();
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    contentSecurityPolicy: false,
+    frameguard: false,
+  })
+);
 
 const extraOrigins = (process.env.CLIENT_URL || '')
   .split(',')
   .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
-const localhostRegex = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+const allowedOriginRegex = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|.*\.run\.app)(:\d+)?$/;
 
 const corsOptions = {
   origin(origin, callback) {
     // No Origin header (curl, Postman, same-origin) -> allow
     if (!origin) return callback(null, true);
-    if (localhostRegex.test(origin) || extraOrigins.includes(origin)) {
+    if (allowedOriginRegex.test(origin) || extraOrigins.includes(origin)) {
       return callback(null, true);
     }
     return callback(null, false);
@@ -63,7 +71,7 @@ const limiter = rateLimit({
 
 app.use('/api', limiter);
 
-app.get('/', (req, res) => {
+app.get('/api/health', (req, res) => {
   res.json({
     success: true,
     message: 'FreshCart API is running'
@@ -79,10 +87,62 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/payments', paymentRoutes);
 app.use('/api/acknowledgements', acknowledgementRoutes);
 
+// Graceful fallback when MongoDB is offline
+app.use('/api', (err, req, res, next) => {
+  const msg = (err && err.message) || '';
+  const isDbOffline =
+    err &&
+    (err.name === 'MongooseError' ||
+      err.name === 'MongoNetworkError' ||
+      err.name === 'MongoServerSelectionError' ||
+      msg.includes('buffering timed out') ||
+      msg.includes('Client must be connected') ||
+      msg.includes('before initial connection'));
+
+  if (isDbOffline) {
+    console.warn('[AI Studio] Database offline — returning mock empty response');
+    if (req.method === 'GET') {
+      const cleanPath = req.path.replace(/\/+$/, '');
+      const isList =
+        cleanPath.endsWith('s') ||
+        cleanPath.endsWith('listings') ||
+        cleanPath.endsWith('reviews');
+      return res.json(
+        isList
+          ? { success: true, count: 0, total: 0, page: 1, pages: 1, data: [] }
+          : { success: true, data: {} }
+      );
+    }
+    return res.status(503).json({
+      success: false,
+      message: 'Service temporarily unavailable (database offline)',
+    });
+  }
+  return next(err);
+});
+
+app.use('/api', notFound);
+
+const frontendDist = path.resolve(__dirname, '../frontend/dist');
+if (fs.existsSync(frontendDist)) {
+  app.use(express.static(frontendDist));
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(frontendDist, 'index.html'));
+  });
+} else {
+  app.get('/', (req, res) => {
+    res.json({
+      success: true,
+      message: 'FreshCart API is running'
+    });
+  });
+}
+
 app.use(notFound);
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 3000;
+const HOST = '0.0.0.0';
 
 // Creates (or repairs) the default admin account without touching other data.
 // Credentials come from ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_NAME in .env.
@@ -103,15 +163,14 @@ async function ensureAdmin() {
   if (changed) await admin.save();
 }
 
-async function connectWithRetry(attempt = 1) {
+async function initDatabase() {
   try {
-    await connectDB();
-    await ensureAdmin();
+    const conn = await connectDB();
+    if (conn) {
+      await ensureAdmin();
+    }
   } catch (error) {
-    const delay = Math.min(5000 * attempt, 30000);
-    console.error(`DB connection failed (attempt ${attempt}): ${error.message}`);
-    console.error(`Retrying in ${delay / 1000}s...`);
-    setTimeout(() => connectWithRetry(attempt + 1), delay);
+    console.warn(`DB initialization skipped: ${error.message}`);
   }
 }
 
@@ -123,26 +182,22 @@ process.on('uncaughtException', (err) => {
 });
 
 if (require.main === module) {
-  const server = app.listen(PORT, () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
 
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
       console.error(`\nPort ${PORT} is already in use (an old server is still running).`);
-      console.error('Fix: close the other terminal running the backend, or free the port:');
-      console.error(`  Windows : netstat -ano | findstr :${PORT}   then   taskkill /PID <pid> /F`);
-      console.error(`  Mac/Linux: lsof -ti:${PORT} | xargs kill -9`);
-      console.error('Or change PORT in backend/.env (and VITE_API_BASE_URL in frontend/.env).\n');
     } else {
       console.error('Server error:', err.message);
     }
     process.exit(1);
   });
 
-  connectWithRetry();
+  initDatabase();
 } else {
-  connectWithRetry();
+  initDatabase();
 }
 
 module.exports = app;

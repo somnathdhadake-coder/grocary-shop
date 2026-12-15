@@ -5,12 +5,11 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
-    host: true,        // reachable via localhost and 127.0.0.1
-    port: 5173,
-    strictPort: false,
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: 'all',
     proxy: {
-      // Optional: use VITE_API_BASE_URL=/api to avoid CORS entirely in dev
-      '/api': { target: 'http://localhost:5000', changeOrigin: true },
+      '/api': { target: 'http://localhost:3000', changeOrigin: true },
     },
   },
 })
