@@ -28,10 +28,11 @@ export default function Contact() {
           <p>Have a question, feedback, or a partnership idea? We'd love to hear from you.</p>
           <ul className="contact-details" style={{ listStyle: "none", padding: 0 }}>
             <li className="contact-item">
-              <i className="fas fa-envelope" /> patilshivaprasad@gmail.com
+              <i className="fas fa-envelope" /> somnathdhadake@gmail.com
             </li>
             <li className="contact-item">
-              <i className="fas fa-phone" /> +91 8177947703
+              <i className="fas fa-phone" /> +91 9359960457
+              
             </li>
             <li className="contact-item">
               <i className="fas fa-location-dot" /> Akkalkot, Maharashtra, India
